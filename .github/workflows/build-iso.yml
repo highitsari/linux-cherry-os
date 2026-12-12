@@ -1,0 +1,117 @@
+name: Build linux-cherry ISO
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths:
+      - 'desktop/archiso/**'
+      - '.github/workflows/build-iso.yml'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: build-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-iso:
+    name: Build Archiso image
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container:
+      image: archlinux/archlinux:latest
+      options: --privileged
+    env:
+      WORK_DIR: /tmp/archiso-work
+      OUT_DIR: /tmp/linux-cherry-out
+      BUILD_LOG: /tmp/mkarchiso-build.log
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install git
+        run: |
+          set -euo pipefail
+          pacman -Sy --noconfirm --needed git
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize pacman keyring and update system
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm
+
+      - name: Install archiso and build tools
+        run: |
+          set -euo pipefail
+          pacman -S --noconfirm --needed archiso base-devel git sudo
+          command -v mkarchiso
+
+      - name: Validate profile files
+        run: |
+          set -euo pipefail
+          cd desktop/archiso
+          test -f profiledef.sh
+          test -f packages.x86_64
+          test -f pacman.conf
+          test -f build-iso.sh
+          bash -n profiledef.sh
+          bash -n build-iso.sh
+          bash -n customize_airootfs.sh
+          chmod +x build-iso.sh customize_airootfs.sh
+
+      - name: Build ISO with mkarchiso
+        working-directory: desktop/archiso
+        run: |
+          set -o pipefail
+          rm -rf "$WORK_DIR" "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          # Verbose output, with a copy kept in $BUILD_LOG so the failure reason is always uploaded.
+          mkarchiso -v -w "$WORK_DIR" -o "$OUT_DIR" . 2>&1 | tee "$BUILD_LOG"
+
+      - name: Verify output
+        if: success()
+        run: |
+          set -euo pipefail
+          cd "$OUT_DIR"
+          shopt -s nullglob
+          isos=(linux-cherry*.iso)
+          if [ "${#isos[@]}" -eq 0 ]; then
+            echo "No linux-cherry ISO was produced" >&2
+            exit 1
+          fi
+          sha256sum linux-cherry*.iso > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          ls -lh "$OUT_DIR"
+
+      - name: Upload ISO and checksums
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-cherry-iso-${{ github.sha }}
+          path: |
+            /tmp/linux-cherry-out/linux-cherry*.iso
+            /tmp/linux-cherry-out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload mkarchiso log (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mkarchiso-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: /tmp/mkarchiso-build.log
+          if-no-files-found: warn
+          retention-days: 14

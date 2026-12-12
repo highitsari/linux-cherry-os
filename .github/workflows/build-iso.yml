@@ -56,8 +56,9 @@ jobs:
       - name: Install archiso and build tools
         run: |
           set -euo pipefail
-          pacman -S --noconfirm --needed archiso base-devel git sudo
+          pacman -S --noconfirm --needed archiso base-devel git sudo syslinux mtools dosfstools
           command -v mkarchiso
+          mkarchiso --version || true
 
       - name: Validate profile files
         run: |
@@ -71,6 +72,8 @@ jobs:
           bash -n build-iso.sh
           bash -n customize_airootfs.sh
           chmod +x build-iso.sh customize_airootfs.sh
+          # Source the profile the same way mkarchiso does, so profile errors surface here with a readable message.
+          bash -c 'set -euo pipefail; source ./profiledef.sh; echo "profile ok: $iso_name $iso_version bootmodes=${bootmodes[*]}"'
 
       - name: Build ISO with mkarchiso
         working-directory: desktop/archiso
@@ -78,8 +81,27 @@ jobs:
           set -o pipefail
           rm -rf "$WORK_DIR" "$OUT_DIR"
           mkdir -p "$OUT_DIR"
-          # Verbose output, with a copy kept in $BUILD_LOG so the failure reason is always uploaded.
           mkarchiso -v -w "$WORK_DIR" -o "$OUT_DIR" . 2>&1 | tee "$BUILD_LOG"
+
+      - name: Publish failure detail (run summary and annotation)
+        if: failure()
+        run: |
+          set +e
+          if [ -s "$BUILD_LOG" ]; then
+            {
+              echo '### mkarchiso failure (last 150 lines)'
+              echo '```'
+              tail -n 150 "$BUILD_LOG"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -E -m 5 -i 'error|fail|not found|conflict' "$BUILD_LOG" | while IFS= read -r line; do
+              echo "::error title=mkarchiso::${line}"
+            done
+            echo '--- tail of build log ---'
+            tail -n 150 "$BUILD_LOG"
+          else
+            echo '::error title=mkarchiso::build log is empty; mkarchiso exited before writing output'
+          fi
 
       - name: Verify output
         if: success()
